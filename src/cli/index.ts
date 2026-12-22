@@ -37,6 +37,7 @@ program
     .option("--provider <provider>", "LLM provider override (openai|google|anthropic)")
     .option("--model <model>", "LLM model override")
     .option("--max-generations <number>", "Override max generations for this run")
+    .option("--db <path>", "SQLite database path for persistence (use ':memory:' for in-memory)", "sisc.sqlite")
     .option("-y, --yes", "Skip confirmation prompt before starting the simulation")
     .action(simulateCommand);
 

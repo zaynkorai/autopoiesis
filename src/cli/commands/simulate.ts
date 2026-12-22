@@ -13,6 +13,7 @@ import {
     resolveLanguageModel,
     FrameworkConfig,
     GenericStateObject,
+    SqliteDatabase,
 } from "../../index.js";
 
 const ScenarioActorSchema = z.object({
@@ -74,6 +75,7 @@ interface SimulateOptions {
     provider?: string;
     model?: string;
     maxGenerations?: string;
+    db?: string;
     yes?: boolean;
 }
 
@@ -90,7 +92,10 @@ function buildInitialState(scenario: Scenario): z.infer<typeof GenericStateObjec
         is_terminal: scenario.initialState.is_terminal ?? false,
         scout_hypotheses: scenario.initialState.scout_hypotheses,
         injections: scenario.initialState.injections,
-        variables: scenario.initialState.variables,
+        variables: {
+            scenario_context: scenario.context,
+            ...scenario.initialState.variables,
+        },
     });
 }
 
@@ -251,9 +256,16 @@ export async function simulateCommand(options: SimulateOptions) {
 
         const activeAgents: Record<string, ActorAgent> = {};
         for (const actor of scenario.actors) {
+            const enrichedImmutableCore = [
+                `Identity: ${actor.name} (${actor.role})`,
+                `Personality: ${actor.personality}`,
+                `Scenario Context: ${scenario.context}`,
+                `Core Directive: ${actor.immutableCore}`,
+            ].join("\n");
+
             activeAgents[actor.id] = new ActorAgent({
                 archetypeId: actor.id,
-                immutableCore: actor.immutableCore,
+                immutableCore: enrichedImmutableCore,
                 mutableStrategy: "",
                 llmClient,
             });
@@ -285,34 +297,44 @@ export async function simulateCommand(options: SimulateOptions) {
             }
         }
 
+        const dbPath = options.db && options.db !== ":memory:"
+            ? path.resolve(process.cwd(), options.db)
+            : ":memory:";
+        const db = new SqliteDatabase(dbPath);
+
         const simSpinner = p.spinner();
         simSpinner.start("Simulation in progress...");
 
-        await runFullSimulation({
-            config: frameworkConfig,
-            initialState: buildInitialState(scenario),
-            agents: activeAgents,
-            judge,
-            mutator,
-            provisioner,
-            llmClient,
-            maxGenerations,
-            onGenerationComplete: (gen, results) => {
-                const allScores = results.flatMap(r => Object.values(r[1]));
-                const avgTotal = allScores.reduce((sum, val) => sum + val, 0) / allScores.length;
-                simSpinner.message(`Gen ${gen}: Global Performance Mean: ${avgTotal.toFixed(2)}`);
-            },
-            onPhaseChange: (phase) => p.log.info(chalk.blue(phase)),
-            onTurnComplete: (speakerId, dialogue) => {
-                const colors = [chalk.blue, chalk.green, chalk.yellow, chalk.cyan, chalk.magenta];
-                const index = Object.keys(activeAgents).indexOf(speakerId);
-                const color = index !== -1 ? colors[index % colors.length] : chalk.white;
-                p.log.message(`${color.bold(speakerId)}: ${chalk.white(dialogue)}`);
-            },
-            onAgentCreated: (agentId, archetype) => {
-                p.log.warn(`${chalk.magenta.bold("PROVISIONER")}: Birthed new agent ${chalk.cyan(agentId)} (${archetype})`);
-            },
-        });
+        try {
+            await runFullSimulation({
+                config: frameworkConfig,
+                initialState: buildInitialState(scenario),
+                agents: activeAgents,
+                judge,
+                mutator,
+                provisioner,
+                llmClient,
+                db,
+                maxGenerations,
+                onGenerationComplete: (gen, results) => {
+                    const allScores = results.flatMap(r => Object.values(r[1]));
+                    const avgTotal = allScores.reduce((sum, val) => sum + val, 0) / allScores.length;
+                    simSpinner.message(`Gen ${gen}: Global Performance Mean: ${avgTotal.toFixed(2)}`);
+                },
+                onPhaseChange: (phase) => p.log.info(chalk.blue(phase)),
+                onTurnComplete: (speakerId, dialogue) => {
+                    const colors = [chalk.blue, chalk.green, chalk.yellow, chalk.cyan, chalk.magenta];
+                    const index = Object.keys(activeAgents).indexOf(speakerId);
+                    const color = index !== -1 ? colors[index % colors.length] : chalk.white;
+                    p.log.message(`${color.bold(speakerId)}: ${chalk.white(dialogue)}`);
+                },
+                onAgentCreated: (agentId, archetype) => {
+                    p.log.warn(`${chalk.magenta.bold("PROVISIONER")}: Birthed new agent ${chalk.cyan(agentId)} (${archetype})`);
+                },
+            });
+        } finally {
+            db.close();
+        }
 
         simSpinner.stop(chalk.green("Simulation completed."));
         p.outro("Self-improvement cycle finished.");
