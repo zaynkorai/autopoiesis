@@ -17,12 +17,15 @@ import { Critic } from "./agents/critic.js";
 import { Mutator } from "./agents/mutator.js";
 import { Provisioner } from "./agents/provisioner.js";
 import type { Explorer } from "./agents/explorer.js";
-import type { Capitalizer } from "./agents/capitalizer.js";
+import type { Capitalizer, ActionLogEntry } from "./agents/capitalizer.js";
 import type { TensionDisruptor, InformationDisruptor } from "./agents/disruptor.js";
 import type { GenericStateObject } from "./schemas/state.js";
 import type { FrameworkConfig } from "./schemas/config.js";
+import type { NewAgentProvisioning as NewAgentProvisioningType } from "./schemas/meta.js";
 import type { LLMClient } from "./llm/client.js";
 import type { EpochResult } from "./agents/mutator.js";
+import type { SqliteDatabase } from "./memory/sqlite.js";
+import type { VectorMemory } from "./memory/vector.js";
 import { mean, lowerConfidenceBound, mannWhitneyUTest } from "./core/statistics.js";
 
 export interface OrchestratorOptions {
@@ -33,6 +36,10 @@ export interface OrchestratorOptions {
     mutator: Mutator;
     provisioner: Provisioner;
     llmClient: LLMClient;
+    /** Optional SQLite database for relational logging, lineage, and retention pruning. */
+    db?: SqliteDatabase;
+    /** Optional VectorMemory (ChromaDB) for semantic failure retrieval and archival. */
+    vectorMemory?: VectorMemory;
     explorer?: Explorer;
     capitalizer?: Capitalizer;
     tensionDisruptor?: TensionDisruptor;
@@ -65,6 +72,8 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
         mutator,
         provisioner,
         llmClient,
+        db,
+        vectorMemory,
         explorer,
         capitalizer,
         tensionDisruptor,
@@ -77,26 +86,139 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
         onPhaseChange,
     } = options;
 
-    // Track the mutable agent references and creation attempts
+    // Attach VectorMemory to Mutator if provided at orchestrator level
+    if (vectorMemory) {
+        mutator.setVectorMemory(vectorMemory);
+    }
+
+    const primaryActorIds = Object.keys(agents);
+
+    // Track the mutable agent references, created specs, and creation attempts
     const activeAgents = { ...agents };
+    const createdAgentSpecs: NewAgentProvisioningType[] = [];
     const failedArchetypes: string[] = [];
 
+    // Creation cooldown tracker (Enforced by docs/self_creation_mechanics.md §2 — Hard Limits)
+    let lastCreationAttemptGen = -Infinity;
+
+    // SQLite lineage tracking (Enforced by docs/data_and_memory_schemas.md §1)
+    let parentGenerationId: string | undefined;
+    const agentProfileIds: Record<string, string> = {};
+
+    /**
+     * Construct an EnvironmentManager with primary turnOrder, all active created agents
+     * re-mounted (preserving permissions and turn_injection_logic), and Meta-Agents wired.
+     */
+    const createConfiguredEnv = (
+        envConfig: FrameworkConfig,
+        extraSpec?: NewAgentProvisioningType,
+    ): { env: EnvironmentManager; mountedAgents: Record<string, ActorAgent> } => {
+        const env = new EnvironmentManager(structuredClone(initialState), envConfig);
+        env.turnOrder = [...primaryActorIds];
+        env.setSummarizer(llmClient);
+
+        if (capitalizer) env.setCapitalizer(capitalizer);
+        if (tensionDisruptor) env.setTensionAgent(tensionDisruptor);
+        if (infoDisruptor) env.setInfoDisruptor(infoDisruptor);
+
+        const mountedAgents: Record<string, ActorAgent> = { ...activeAgents };
+        for (const spec of createdAgentSpecs) {
+            const mounted = env.mountAgent(spec, llmClient);
+            mountedAgents[spec.agent_id] = mounted;
+        }
+        if (extraSpec) {
+            const candidate = env.mountAgent(extraSpec, llmClient);
+            mountedAgents[extraSpec.agent_id] = candidate;
+        }
+
+        return { env, mountedAgents };
+    };
+
+    /** Persist a completed episode and its turn-by-turn action logs to SQLite. */
+    const persistEpisode = (
+        generationId: string,
+        finalState: GenericStateObject,
+        transcript: ActionLogEntry[],
+        scores: Record<string, number>,
+        terminationReason: string,
+        isShadowTrial: boolean,
+    ): string | undefined => {
+        if (!db || primaryActorIds.length < 2) return undefined;
+        const agentAId = primaryActorIds[0];
+        const agentBId = primaryActorIds[1];
+        const profileA = agentProfileIds[agentAId];
+        const profileB = agentProfileIds[agentBId];
+        if (!profileA || !profileB) return undefined;
+
+        const episodeId = db.insertEpisode({
+            generationId,
+            agentAProfileId: profileA,
+            agentBProfileId: profileB,
+            agentAScore: scores[agentAId] ?? 0,
+            agentBScore: scores[agentBId] ?? 0,
+            totalTurns: finalState.turn_number,
+            terminationReason,
+            finalStateSnapshot: finalState,
+            isShadowTrial,
+        });
+
+        for (const log of transcript) {
+            db.insertActionLog({
+                episodeId,
+                turnNumber: log.turn,
+                speakerId: log.speakerId,
+                internalMonologue: log.internal_monologue,
+                publicDialogue: log.public_dialogue,
+                stateMutations: Array.isArray(log.state_mutations)
+                    ? (log.state_mutations as object[])
+                    : [],
+                proposeResolution: Boolean(log.propose_resolution),
+                abortEpisode: Boolean(log.abort_episode),
+                tokenUsage: typeof log.token_usage === "number" ? log.token_usage : 0,
+            });
+        }
+        return episodeId;
+    };
+
+    /** Run retention pruning at end of generation (docs/data_and_memory_schemas.md §5). */
+    const runRetentionPruning = async (): Promise<void> => {
+        if (db) {
+            db.pruneOldData();
+        }
+        if (vectorMemory) {
+            try {
+                await vectorMemory.prune();
+            } catch {
+                // Non-fatal if vector store is unavailable
+            }
+        }
+    };
+
     for (let generation = 0; generation < maxGenerations; generation++) {
+        const currentGenerationId = db ? db.insertGeneration(parentGenerationId) : `gen_${generation}`;
+
+        // Persist initial human-authored agent profiles on generation 0
+        if (db && generation === 0) {
+            for (const actorId of primaryActorIds) {
+                const actor = activeAgents[actorId];
+                agentProfileIds[actorId] = db.insertAgentProfile({
+                    generationId: currentGenerationId,
+                    archetype: "primary_actor",
+                    systemPrompt: actor.systemPrompt,
+                    createdBy: "human",
+                });
+            }
+        }
+
         // --- Phase 1: Run an Epoch ---
         onPhaseChange?.(`Gen ${generation}: Execution Phase`);
         // Enforced by docs/system_architecture.md §5 — Execution Phase
         const epochResults: EpochResult[] = [];
         const limit = pLimit(config.max_concurrency ?? 5);
 
-        const episodePromises = Array.from({ length: config.epoch_size }).map(() =>
+        const episodePromises = Array.from({ length: config.epoch_size }).map((_, idx) =>
             limit(async () => {
-                const env = new EnvironmentManager(structuredClone(initialState), config);
-                env.turnOrder = Object.keys(activeAgents);
-
-                // Wire Meta-Agents if provided
-                if (capitalizer) env.setCapitalizer(capitalizer);
-                if (tensionDisruptor) env.setTensionAgent(tensionDisruptor);
-                if (infoDisruptor) env.setInfoDisruptor(infoDisruptor);
+                const { env, mountedAgents } = createConfiguredEnv(config);
 
                 // Wire real-time logging callbacks
                 if (onTurnComplete) {
@@ -110,12 +232,48 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
                     });
                 }
 
-                const [finalState, transcript] = await env.runEpisode(activeAgents);
+                const [finalState, transcript] = await env.runEpisode(mountedAgents);
                 const evaluation = await judge.evaluate(
                     initialState,
                     finalState,
                     transcript,
                 );
+
+                const episodeId = persistEpisode(
+                    currentGenerationId,
+                    finalState,
+                    transcript,
+                    evaluation.scores,
+                    env.terminationReason,
+                    false,
+                );
+
+                // Archive failing episode outcomes to VectorMemory for semantic retrieval
+                // Enforced by docs/data_and_memory_schemas.md §2 — The Embedded Strategy Object
+                if (vectorMemory) {
+                    for (const actorId of primaryActorIds) {
+                        const score = evaluation.scores[actorId] ?? 0;
+                        if (score < 0) {
+                            try {
+                                await vectorMemory.add({
+                                    id: `${episodeId ?? `ep_${generation}_${idx}`}_${actorId}`,
+                                    document: `Agent ${actorId} strategy "${activeAgents[actorId]?.mutableStrategy ?? ""}" resulted in ${env.terminationReason} with score ${score}. Rationale: ${evaluation.rationales[actorId] ?? ""}`,
+                                    metadata: {
+                                        episode_id: episodeId ?? `ep_${generation}_${idx}`,
+                                        generation_id: currentGenerationId,
+                                        agent_archetype: actorId,
+                                        tactical_classification: env.terminationReason,
+                                        judge_score: score,
+                                        termination_reason: env.terminationReason,
+                                    },
+                                });
+                            } catch {
+                                // Non-fatal if vector store is unavailable
+                            }
+                        }
+                    }
+                }
+
                 return [finalState, evaluation.scores, env.terminationReason] as EpochResult;
             })
         );
@@ -126,6 +284,8 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
         const allAgreed = epochResults.every(r => r[2] === "agreement");
         if (allAgreed) {
             onPhaseChange?.(`Gen ${generation}: Equilibrium Reached (All episodes reached agreement)`);
+            await runRetentionPruning();
+            parentGenerationId = currentGenerationId;
             break;
         }
 
@@ -135,7 +295,7 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
         // Evolve all primary actors in parallel to eliminate O(N) bottleneck
         let anyMutationSucceeded = false;
 
-        const mutationPromises = Object.keys(agents).map(async (primaryActorId) => {
+        const mutationPromises = primaryActorIds.map(async (primaryActorId) => {
             const primaryAgent = activeAgents[primaryActorId];
             if (!primaryAgent) return null;
 
@@ -147,11 +307,20 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
 
                 const trialPromises = Array.from({ length: trialCount }).map(() =>
                     limit(async () => {
-                        const shadowEnv = new EnvironmentManager(structuredClone(initialState), trialConfig as FrameworkConfig);
-                        shadowEnv.turnOrder = Object.keys(activeAgents);
-                        const shadowAgents = { ...activeAgents, [primaryActorId]: variant };
+                        const { env: shadowEnv, mountedAgents } = createConfiguredEnv(
+                            trialConfig as FrameworkConfig,
+                        );
+                        const shadowAgents = { ...mountedAgents, [primaryActorId]: variant };
                         const [finalState, transcript] = await shadowEnv.runEpisode(shadowAgents);
                         const eval_ = await judge.evaluate(initialState, finalState, transcript);
+                        persistEpisode(
+                            currentGenerationId,
+                            finalState,
+                            transcript,
+                            eval_.scores,
+                            shadowEnv.terminationReason,
+                            true,
+                        );
                         return eval_.scores[primaryActorId] ?? 0;
                     })
                 );
@@ -160,27 +329,66 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
 
             const newAgent = await mutator.evolve(primaryAgent, epochResults, config, runShadowTrial);
             return { primaryActorId, newAgent };
-        }
-        );
+        });
 
         const mutationResults = await Promise.all(mutationPromises);
         for (const res of mutationResults) {
             if (res && res.newAgent) {
                 activeAgents[res.primaryActorId] = res.newAgent;
                 anyMutationSucceeded = true;
+
+                if (db) {
+                    agentProfileIds[res.primaryActorId] = db.insertAgentProfile({
+                        generationId: currentGenerationId,
+                        archetype: "primary_actor",
+                        systemPrompt: res.newAgent.systemPrompt,
+                        createdBy: "mutator",
+                    });
+                }
             }
         }
 
-        if (anyMutationSucceeded) continue; // Mutation succeeded for at least one agent; skip creation
+        if (anyMutationSucceeded) {
+            await runRetentionPruning();
+            parentGenerationId = currentGenerationId;
+            continue; // Mutation succeeded for at least one agent; skip creation
+        }
 
-        // --- Phase 3: Self-Creation (if plateau detected) ---
+        // --- Phase 3: Self-Creation (if plateau detected and cooldown elapsed) ---
         onPhaseChange?.(`Gen ${generation}: Self-Creation Phase`);
         // Enforced by docs/system_architecture.md §5 — Creation Phase
-        if (mutator.isPlateaued(config.creation_patience)) {
+        // Enforced by docs/self_creation_mechanics.md §2 — Hard Limits (Cooldown Period)
+        const cooldownElapsed =
+            generation - lastCreationAttemptGen >= config.creation_cooldown_generations;
+
+        if (mutator.isPlateaued(config.creation_patience) && cooldownElapsed) {
+            lastCreationAttemptGen = generation;
+
+            // Query semantic memory for deadlock context if available
+            // Enforced by docs/self_creation_mechanics.md §2 — Phase 1: Architectural Analysis
+            let semanticMemoryContext: object[] | undefined;
+            if (vectorMemory) {
+                try {
+                    const queryResult = await vectorMemory.query({
+                        queryText: `Structural deadlock in generation ${generation} with variables ${JSON.stringify(initialState.variables)}`,
+                        nResults: 5,
+                        where: { judge_score: { $lt: 0 } },
+                    });
+                    const docs = queryResult.documents[0] ?? [];
+                    const metas = queryResult.metadatas[0] ?? [];
+                    semanticMemoryContext = docs
+                        .map((doc, i) => ({ document: doc, metadata: metas[i] }))
+                        .filter((item) => item.document !== null);
+                } catch {
+                    // Non-fatal if vector store is unavailable
+                }
+            }
+
             const newAgentSpec = await provisioner.designAgent(
                 initialState,
                 epochResults,
-                failedArchetypes
+                failedArchetypes,
+                semanticMemoryContext,
             );
 
             // Human-in-the-loop gate
@@ -189,7 +397,26 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
                 const approved = onCreationApproval
                     ? await onCreationApproval(newAgentSpec)
                     : false;
-                if (!approved) continue;
+                if (!approved) {
+                    if (db) {
+                        const profileId = db.insertAgentProfile({
+                            generationId: currentGenerationId,
+                            archetype: "created_agent",
+                            systemPrompt: newAgentSpec.system_prompt,
+                            createdBy: "creator",
+                        });
+                        db.insertCreatedAgent({
+                            triggerGenerationId: currentGenerationId,
+                            agentProfileId: profileId,
+                            archetypeDesigned: newAgentSpec.archetype,
+                            designRationale: newAgentSpec.design_rationale,
+                            status: "pending_approval",
+                        });
+                    }
+                    await runRetentionPruning();
+                    parentGenerationId = currentGenerationId;
+                    continue;
+                }
             }
 
             // Phase 3b: The Shadow Test
@@ -200,18 +427,20 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
                 return mean(primaryScores);
             });
             const baseAvg = mean(baselinePrimaryScores);
-            const shadowEnv = new EnvironmentManager(structuredClone(initialState), config);
-
-            shadowEnv.turnOrder = Object.keys(activeAgents);
-            const shadowAgent = shadowEnv.mountAgent(newAgentSpec, llmClient);
-            const shadowAgents = { ...activeAgents, [newAgentSpec.agent_id]: shadowAgent };
 
             const shadowTrialPromises = Array.from({ length: config.shadow_trial_count }).map(() =>
                 limit(async () => {
-                    const env = new EnvironmentManager(structuredClone(initialState), config);
-                    env.turnOrder = shadowEnv.turnOrder; // Use the injected sequence
-                    const [finalState, transcript] = await env.runEpisode(shadowAgents);
+                    const { env, mountedAgents } = createConfiguredEnv(config, newAgentSpec);
+                    const [finalState, transcript] = await env.runEpisode(mountedAgents);
                     const eval_ = await judge.evaluate(initialState, finalState, transcript);
+                    persistEpisode(
+                        currentGenerationId,
+                        finalState,
+                        transcript,
+                        eval_.scores,
+                        env.terminationReason,
+                        true,
+                    );
                     // For shadow testing a new agent, we still evaluate against the primary actors' success
                     const primaryScores = Object.entries(eval_.scores)
                         .filter(([id]) => agents[id])
@@ -223,18 +452,74 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
             const shadowScores = await Promise.all(shadowTrialPromises);
             const shadowLcb = lowerConfidenceBound(shadowScores, config.acceptance_lcb_lambda);
             const pValue = mannWhitneyUTest(shadowScores, baselinePrimaryScores).pValue;
+            const scoreDelta = shadowLcb - baseAvg;
+
+            const createdProfileId = db
+                ? db.insertAgentProfile({
+                      generationId: currentGenerationId,
+                      archetype: "created_agent",
+                      systemPrompt: newAgentSpec.system_prompt,
+                      createdBy: "creator",
+                  })
+                : undefined;
 
             if (
                 shadowLcb > baseAvg + config.improvement_margin &&
                 pValue < config.acceptance_p_value_threshold
             ) {
-
-                const env = new EnvironmentManager(structuredClone(initialState), config);
-                env.turnOrder = Object.keys(activeAgents);
+                const { env } = createConfiguredEnv(config);
                 const newAgent = env.mountAgent(newAgentSpec, llmClient);
                 activeAgents[newAgentSpec.agent_id] = newAgent;
+                createdAgentSpecs.push(newAgentSpec);
+                mutator.plateauCounter = 0;
+
+                if (onAgentCreated) {
+                    onAgentCreated(newAgentSpec.agent_id, newAgentSpec.archetype);
+                }
+
+                if (db && createdProfileId) {
+                    agentProfileIds[newAgentSpec.agent_id] = createdProfileId;
+                    db.insertCreatedAgent({
+                        triggerGenerationId: currentGenerationId,
+                        agentProfileId: createdProfileId,
+                        archetypeDesigned: newAgentSpec.archetype,
+                        designRationale: newAgentSpec.design_rationale,
+                        shadowTrialScoreDelta: scoreDelta,
+                        status: "active",
+                    });
+                }
             } else {
-                failedArchetypes.push(newAgentSpec.archetype); // Only record the archetype archetype ID
+                failedArchetypes.push(newAgentSpec.archetype);
+
+                if (db && createdProfileId) {
+                    db.insertCreatedAgent({
+                        triggerGenerationId: currentGenerationId,
+                        agentProfileId: createdProfileId,
+                        archetypeDesigned: newAgentSpec.archetype,
+                        designRationale: newAgentSpec.design_rationale,
+                        shadowTrialScoreDelta: scoreDelta,
+                        status: "terminated",
+                    });
+                }
+
+                // Log failed archetype to Semantic Memory (docs/self_creation_mechanics.md §4)
+                if (vectorMemory) {
+                    try {
+                        await vectorMemory.add({
+                            id: `failed_archetype_${newAgentSpec.agent_id}_${generation}`,
+                            document: `Created agent archetype "${newAgentSpec.archetype}" failed shadow test (LCB ${shadowLcb.toFixed(2)} vs baseline ${baseAvg.toFixed(2)}). Rationale: ${newAgentSpec.design_rationale}`,
+                            metadata: {
+                                generation_id: currentGenerationId,
+                                agent_archetype: newAgentSpec.archetype,
+                                tactical_classification: "failed_created_agent",
+                                judge_score: Math.round(mean(shadowScores)),
+                                termination_reason: "shadow_test_rejected",
+                            },
+                        });
+                    } catch {
+                        // Non-fatal if vector store is unavailable
+                    }
+                }
             }
         }
 
@@ -249,5 +534,8 @@ export async function runFullSimulation(options: OrchestratorOptions): Promise<v
                 disruption_target: h.disruption_target,
             }));
         }
+
+        await runRetentionPruning();
+        parentGenerationId = currentGenerationId;
     }
 }
