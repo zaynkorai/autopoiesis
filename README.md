@@ -1,34 +1,220 @@
+<div align="center">
+
 # Autopoiesis
 
-A framework for building **Self-Improving, Self-Creating** LLM agents. The name comes from *autopoiesis*: a system that produces and maintains itself.
+**A TypeScript framework for building self-improving, self-creating multi-agent LLM systems.**
 
-This repository contains two core components:
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](./package.json)
+[![License: ISC](https://img.shields.io/badge/license-ISC-green.svg)](#license)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![pnpm](https://img.shields.io/badge/pnpm-10.12-F69220.svg?logo=pnpm&logoColor=white)](https://pnpm.io/)
+[![Tests: Vitest](https://img.shields.io/badge/tests-vitest-6E9F18.svg?logo=vitest&logoColor=white)](https://vitest.dev/)
 
-1. **The Generic Framework**: A domain agnostic, event-driven engine designed to simulate high-stakes environments where diverse AI agents must navigate conflicting goals, reflect, adapt, and autonomously architect entirely new agents to break systemic deadlocks.
-2. **The US-Iran Case Study**: A specific geopolitical simulation implemented using the framework to gauge its effectiveness in a highly polarized, multi-agent adversarial setting.
+[Overview](#overview) · [Quick Start](#quick-start) · [CLI](#cli-reference) · [Library API](#library-api) · [Documentation](#documentation-index) · [Contributing](#contributing)
 
-## CLI Usage
+</div>
 
-Autopoiesis includes a professional CLI to initialize projects and run simulations.
+---
+
+## Overview
+
+The name comes from *autopoiesis*: a system that produces and maintains itself. Autopoiesis provides an event-driven engine in which adversarial LLM agents negotiate under conflicting goals, are scored by a Judge, rewrite their own strategies through a statistically gated Actor-Critic loop, and, when the system deadlocks, design and provision entirely new agents.
+
+The repository contains two components:
+
+| Component | Description |
+| :--- | :--- |
+| **Generic Framework** | A domain-agnostic engine for high-stakes, multi-agent environments where agents reflect, adapt, and autonomously architect new agents to break systemic deadlocks. |
+| **US-Iran Case Study** | A geopolitical benchmark built on the framework to measure its effectiveness in a highly polarized, adversarial setting ([`scenarios/us-iran-tensions.json`](./scenarios/us-iran-tensions.json)). |
+
+## Key Capabilities
+
+- **Self-improvement** — The Mutator proposes strategy variants; changes are promoted only after shadow trials and Mann-Whitney U validation, keeping performance monotonically non-decreasing.
+- **Self-creation** — The Provisioner detects deadlocks and designs new agent archetypes, bounded by permission and agent-count limits.
+- **Schema-first contracts** — Every proposal, evaluation, and state mutation is validated with Zod. Invalid output penalizes the agent's turn instead of crashing the run.
+- **Application-layer safety** — No `eval()`, strict permission enforcement, cost ceilings, and a dedicated security test suite.
+- **Provider-agnostic** — OpenAI, Google, and Anthropic through the Vercel AI SDK, selectable per run.
+- **Persistent memory** — SQLite episode storage with ChromaDB vector retrieval for strategy recall.
+- **Context management** — Tiered summarization and monologue pruning to control context-window pressure.
+- **No-code scenarios** — Define actors, initial state, and run parameters in JSON and execute from the CLI.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    S["Scenario / Config"] --> O["Orchestrator"]
+    O --> E["EnvironmentManager"]
+    E <--> A["Actors"]
+    E <--> D["Disruptors"]
+    E --> J["Judge (Critic)"]
+    J --> M["Mutator"]
+    J --> P["Provisioner"]
+    X["Explorer / Capitalizer"] -.-> E
+    M --> MEM[("SQLite + ChromaDB")]
+    P --> E
+```
+
+| Role | Class | Responsibility |
+| :--- | :--- | :--- |
+| Actor | `ActorAgent` | Negotiates on behalf of a stakeholder using an immutable core and a mutable strategy. |
+| Disruptor | `TensionDisruptor`, `InformationDisruptor` | Injects external pressure and information shocks. |
+| Judge | `Critic` | Scores episodes on the discrete `-5` to `+5` rubric. |
+| Mutator | `Mutator` | Generates and validates strategy improvements. |
+| Provisioner | `Provisioner` | Designs and provisions new agents to resolve deadlocks. |
+| Explorer | `Explorer` | Researches convergence hypotheses outside the negotiation. |
+| Capitalizer | `Capitalizer` | Detects hidden overlaps in agents' internal monologues. |
+
+See [System Architecture](./docs/system_architecture.md) for the full 8-step execution loop.
+
+## Quick Start
+
+### Prerequisites
+
+- Node.js 20 or later
+- pnpm 10 or later
+- An API key for at least one supported LLM provider
+
+### Installation
 
 ```bash
-# Install dependencies
-npm install
+git clone git@github.com:zaynkorai/us-iran.git autopoiesis
+cd autopoiesis
+pnpm install
+pnpm build
+pnpm link --global   # optional: exposes the `poiesis` CLI
+```
 
-# Build the project
-npm run build
+### Configuration
 
-# Link the CLI globally (optional)
-npm link
+Create a `.env` file in the project root:
 
-# Initialize a new project
-poiesis init
+```bash
+# Provider credentials (set the one you use)
+OPENAI_API_KEY=
+GOOGLE_GENERATIVE_AI_API_KEY=
+ANTHROPIC_API_KEY=
 
-# Run a local simulation (requires index.js)
-poiesis run
+# Optional defaults
+AUTOPOIESIS_PROVIDER=openai     # openai | google | anthropic
+AUTOPOIESIS_MODEL=gpt-5-nano
+```
 
-# Run a no-code simulation from a scenario file
+Model resolution order: CLI flag → environment variable → provider default.
+
+| Provider | Default model |
+| :--- | :--- |
+| `openai` | `gpt-5-nano` |
+| `google` | `gemini-1.5-pro` |
+| `anthropic` | `claude-3-5-sonnet-latest` |
+
+All framework configuration fields, defaults, and override precedence are documented in the [Configuration Reference](./docs/configuration_reference.md).
+
+### Run the Benchmark
+
+```bash
 poiesis simulate --scenario scenarios/us-iran-tensions.json
+```
+
+## CLI Reference
+
+| Command | Description |
+| :--- | :--- |
+| `poiesis init [-y]` | Scaffold a new Autopoiesis project in the current directory. |
+| `poiesis run` | Run the simulation defined by the local project (`index.js`). |
+| `poiesis simulate [options]` | Run a no-code simulation from a scenario file. |
+
+**`simulate` options**
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `-s, --scenario <path>` | — | Path to the scenario JSON file. |
+| `--provider <provider>` | env / `openai` | LLM provider override (`openai`, `google`, `anthropic`). |
+| `--model <model>` | env / provider default | LLM model override. |
+| `--max-generations <n>` | scenario config | Override max generations for this run. |
+| `--db <path>` | `sisc.sqlite` | SQLite persistence path. Use `:memory:` for an in-memory run. |
+| `-y, --yes` | — | Skip the confirmation prompt. |
+
+### Scenario Format
+
+```json
+{
+  "name": "US vs Iran Nuclear Escalation",
+  "description": "...",
+  "context": "...",
+  "initialState": { "variables": { "global_tension_level": 8 } },
+  "actors": [
+    { "id": "usa", "name": "United States", "role": "...", "personality": "...", "immutableCore": "..." }
+  ],
+  "config": {
+    "epoch_size": 2,
+    "max_turns_per_episode": 6,
+    "max_generations": 3,
+    "improvement_margin": 0.05
+  }
+}
+```
+
+## Library API
+
+Autopoiesis is also a native TypeScript library (ESM).
+
+```ts
+import {
+  runFullSimulation,
+  LLMClient,
+  ActorAgent,
+  Critic,
+  Mutator,
+  Provisioner,
+  FrameworkConfig,
+  resolveLanguageModel,
+} from "autopoiesis";
+
+const llmClient = new LLMClient(resolveLanguageModel("openai"));
+
+await runFullSimulation({
+  config: FrameworkConfig.parse(config),
+  initialState,
+  agents: {
+    buyer: new ActorAgent({ archetypeId: "buyer", immutableCore, mutableStrategy, llmClient }),
+    dealer: new ActorAgent({ archetypeId: "dealer", immutableCore, mutableStrategy, llmClient }),
+  },
+  judge: new Critic(rubric, judgePrompt, llmClient),
+  mutator: new Mutator(mutatorPrompt, llmClient),
+  provisioner: new Provisioner(provisionerPrompt, llmClient),
+  llmClient,
+  onGenerationComplete: (generation, results) => console.log(generation, results),
+});
+```
+
+| Module | Exports |
+| :--- | :--- |
+| Core | `EnvironmentManager`, `buildTriageContext`, `classifyStateFields`, `pruneMonologues`, `summarizeDeepHistory` |
+| Agents | `ActorAgent`, `TensionDisruptor`, `InformationDisruptor`, `Critic`, `Mutator`, `Provisioner`, `Explorer`, `Capitalizer` |
+| Schemas | `ActionProposal`, `JudgeEvaluation`, `MutatorProposal`, `NewAgentProvisioning`, `FrameworkConfig`, and more |
+| Memory | `SqliteDatabase`, `VectorMemory` |
+| LLM | `LLMClient`, `resolveLanguageModel` |
+| Errors | `EpisodeCorruptedError`, `PermissionViolationError`, `MaxAgentsExceededError`, `UnsafeAgentDesignError`, `CostLimitExceededError` |
+
+The developer contracts and error-handling fallbacks are specified in [API & Interfaces](./docs/api_and_interfaces.md).
+
+## Project Structure
+
+```text
+.
+├── docs/            # Specification — the single source of truth
+├── scenarios/       # No-code scenario definitions
+└── src/
+    ├── agents/      # Actor, Disruptor, Critic, Mutator, Provisioner, Explorer, Capitalizer
+    ├── cli/         # `poiesis` commands and project templates
+    ├── core/        # EnvironmentManager, context management, statistics
+    ├── errors/      # Typed framework errors
+    ├── llm/         # Provider resolution and LLM client
+    ├── memory/      # SQLite and vector memory
+    ├── schemas/     # Zod schemas for state, actions, meta-agents, config
+    ├── orchestrator.ts
+    └── index.ts     # Public API
 ```
 
 ## Documentation Index
@@ -64,3 +250,38 @@ This is a highly modular framework. Read the documentation in this order to unde
 *   [**Explorer Agent**](./docs/explorer_agent.md) — The outward-looking "Possibility Researcher" that synthesis convergence hypotheses.
 *   [**Capitalizer Agent**](./docs/capitalizer_agent.md) — The Interjector that eavesdrops on internal monologues to calculate hidden overlaps.
 
+
+## Development
+
+| Script | Purpose |
+| :--- | :--- |
+| `pnpm build` | Compile TypeScript to `dist/`. |
+| `pnpm dev` | Run `src/index.ts` with `tsx`. |
+| `pnpm test` | Run the full Vitest suite. |
+| `pnpm test:watch` | Run tests in watch mode. |
+| `pnpm test:security` | Run the `SEC-` security test plan only. |
+
+## Security
+
+Agent output is untrusted input. The framework enforces:
+
+- JSON deserialization via `JSON.parse()` only; `eval()` is never used.
+- Zod validation on every agent response, with graceful turn penalties on failure.
+- Permission boundaries (`PermissionViolationError`), agent population caps (`MaxAgentsExceededError`), unsafe design rejection (`UnsafeAgentDesignError`), and cost ceilings (`CostLimitExceededError`).
+
+The threat model and full test plan are in [Safety & Sandboxing](./docs/safety_and_sandboxing.md). To report a vulnerability, contact the maintainers privately rather than opening a public issue.
+
+## Contributing
+
+Contributions are welcome. The `docs/` directory is the specification: code must conform to it, and behavior changes start with a documentation update.
+
+1. Fork the repository and create a feature branch.
+2. Read the relevant documents in the [Documentation Index](#documentation-index).
+3. Keep all inputs, outputs, and state mutations aligned with the documented Zod schemas.
+4. Use `pnpm` exclusively; avoid adding infrastructure dependencies (Redis, Kafka, Docker) for state management.
+5. Add tests and ensure `pnpm build` and `pnpm test` pass.
+6. Open a pull request describing the change and the documentation section it implements.
+
+## License
+
+Distributed under the ISC License. See [`package.json`](./package.json).
