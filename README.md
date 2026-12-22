@@ -1,6 +1,6 @@
 # Autopoiesis
 
-A **Framework** for building **Self-Improving** and **Self-Creating** LLM agents.
+A framework for building **Self-Improving, Self-Creating** LLM agents. The name comes from *autopoiesis*: a system that produces and maintains itself.
 
 This repository contains two core components:
 

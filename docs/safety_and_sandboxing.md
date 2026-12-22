@@ -1,6 +1,6 @@
 # Safety and Sandboxing
 
-The most dangerous aspect of a "Self-Creating Framework" is the `Provisioner` Meta-Agent. When an LLM is given the autonomy to architect, write prompts for, and potentially generate executable tool code for a brand-new agent, the host system is exposed to extreme security risks.
+The most dangerous aspect of Autopoiesis is the `Provisioner` Meta-Agent. When an LLM is given the autonomy to architect, write prompts for, and potentially generate executable tool code for a brand-new agent, the host system is exposed to extreme security risks.
 
 To keep the framework is simple, easy to deploy, and secure without requiring heavy DevOps infrastructure (like Docker-in-Docker), we rely on strictly validated Application-Layer sandboxing.
 

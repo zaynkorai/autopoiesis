@@ -1,6 +1,6 @@
 # Case Study: US-Iran Geopolitical Simulation
 
-This document outlines how the generic **Self-Creating Framework** is practically instantiated and configured to simulate the high-stakes geopolitical negotiations between the United States and Iran. 
+This document outlines how the generic **Autopoiesis** framework is practically instantiated and configured to simulate the high-stakes geopolitical negotiations between the United States and Iran. 
 
 This specific implementation serves as the primary benchmark to gauge the effectiveness of the framework's self-improving and self-creating capabilities.
 

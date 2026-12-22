@@ -1,6 +1,6 @@
 # System Architecture
 
-The Self-Creating Framework is a generalized, multi-agent system architecture designed to explore automated arbitration, negotiation, and strategy evolution. It simulates high-stakes environments where diverse agents must navigate conflicting goals, external pressures, and incomplete information to reach a resolution.
+Autopoiesis is a generalized, multi-agent system architecture designed to explore automated arbitration, negotiation, and strategy evolution. It simulates high-stakes environments where diverse agents must navigate conflicting goals, external pressures, and incomplete information to reach a resolution.
 
 ## 1. High-Level Overview
 
