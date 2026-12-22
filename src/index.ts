@@ -8,7 +8,12 @@
 
 // Core
 export { EnvironmentManager } from "./core/index.js";
-export { buildTriageContext, classifyStateFields, pruneMonologues } from "./core/index.js";
+export {
+    buildTriageContext,
+    classifyStateFields,
+    pruneMonologues,
+    summarizeDeepHistory,
+} from "./core/index.js";
 
 // Agents
 export {

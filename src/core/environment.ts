@@ -20,6 +20,13 @@ import type { NewAgentProvisioning as NewAgentProvisioningType } from "../schema
 import { ActorAgent } from "../agents/actor.js";
 import type { Capitalizer, ActionLogEntry } from "../agents/capitalizer.js";
 import type { TensionDisruptor, InformationDisruptor } from "../agents/disruptor.js";
+import type { LLMClient } from "../llm/client.js";
+import {
+    buildTriageContext,
+    classifyStateFields,
+    pruneMonologues,
+    summarizeDeepHistory,
+} from "./context.js";
 import {
     EpisodeCorruptedError,
     PermissionViolationError,
@@ -74,6 +81,15 @@ export class EnvironmentManager extends EventEmitter {
     /** Optional information disruptor. */
     private infoDisruptor?: InformationDisruptor;
 
+    /** Optional LLM client for recursive deep-history summarization. */
+    private summarizerClient?: LLMClient;
+
+    /** Compressed recursive summary for Tier 4 deep history (turns older than 10). */
+    private compressedHistory: string = "";
+
+    /** Index in actionLogs up to which deep history has been summarized. */
+    private summarizedUpToIndex: number = 0;
+
     constructor(initialState: GenericStateObject, config: FrameworkConfig) {
         super();
         this.state = structuredClone(initialState);
@@ -93,6 +109,11 @@ export class EnvironmentManager extends EventEmitter {
     /** Register an information disruptor. */
     setInfoDisruptor(agent: InformationDisruptor): void {
         this.infoDisruptor = agent;
+    }
+
+    /** Register an LLM client for recursive Tier 4 summarization. */
+    setSummarizer(llmClient: LLMClient): void {
+        this.summarizerClient = llmClient;
     }
 
     /**
@@ -117,23 +138,60 @@ export class EnvironmentManager extends EventEmitter {
             this.state.injections = { capitalizer_hint: hint.strategic_hint };
         }
 
-        // 2. Build the Documented EnvironmentState Payload
+        // 2. Build the Documented Triage EnvironmentState Payload
+        // Enforced by docs/context_management_and_summarization.md §1, §3, §4
+        const triage = buildTriageContext(
+            this.actionLogs,
+            speakerId,
+            this.compressedHistory || undefined,
+        );
+        const fieldClassification = classifyStateFields(this.actionLogs, this.state.turn_number);
+        const ownRecentMonologues = pruneMonologues(this.actionLogs, speakerId);
+
+        // Semantic state pruning: exclude top-level cold fields (>10 turns untouched) from active view
+        const coldTopLevelKeys = new Set(
+            fieldClassification.cold.map((p) => p.split(".")[0]),
+        );
+        const activeStateVariables: Record<string, unknown> = {};
+        const archivedStateFields: string[] = [];
+        for (const [key, value] of Object.entries(this.state.variables)) {
+            if (coldTopLevelKeys.has(key) && key !== "global_tension_level") {
+                archivedStateFields.push(key);
+            } else {
+                activeStateVariables[key] = value;
+            }
+        }
+
         const environmentStatePayload = {
             turn_number: this.state.turn_number,
             max_turns: this.config.max_turns_per_episode,
             current_speaker_id: speakerId,
-            public_transcript: this.actionLogs.map((log) => {
-                if (log.speakerId === "disruptor_info") {
-                    return { speaker: log.speakerId, text: log.headline };
-                }
-                return { speaker: log.speakerId, text: log.public_dialogue };
-            }).filter(entry => entry.text !== undefined),
-            proposed_state_object: this.state.variables,
+            public_transcript: triage.recentTurns
+                .map((log) => {
+                    if (log.speakerId === "disruptor_info") {
+                        return { speaker: log.speakerId, text: log.headline };
+                    }
+                    return { speaker: log.speakerId, text: log.public_dialogue };
+                })
+                .filter((entry) => entry.text !== undefined),
+            ...(triage.condensedRecent.length > 0
+                ? { recent_history_summary: triage.condensedRecent }
+                : {}),
+            ...(triage.deepHistorySummary
+                ? { deep_history_summary: triage.deepHistorySummary }
+                : {}),
+            ...(ownRecentMonologues.length > 0
+                ? { own_recent_monologues: ownRecentMonologues }
+                : {}),
+            proposed_state_object: activeStateVariables,
+            ...(archivedStateFields.length > 0
+                ? { archived_state_fields: archivedStateFields }
+                : {}),
             environmental_variables: {
                 global_tension_level: this.state.variables.global_tension_level,
-                ...this.state.variables
+                ...activeStateVariables,
             },
-            injections: this.state.injections
+            injections: this.state.injections,
         };
 
         // 3. Agent proposes action (with validation retry loop)
@@ -219,6 +277,7 @@ export class EnvironmentManager extends EventEmitter {
             state_mutations: proposal.state_mutations,
             propose_resolution: proposal.propose_resolution,
             abort_episode: proposal.abort_episode,
+            token_usage: turnTokenUsage,
         };
         this.actionLogs.push(logEntry);
         this.emit("turn:complete", { speakerId, proposal });
@@ -259,6 +318,8 @@ export class EnvironmentManager extends EventEmitter {
         this.state.is_terminal = false;
         this.state.turn_number = 0;
         this.actionLogs = [];
+        this.compressedHistory = "";
+        this.summarizedUpToIndex = 0;
         this.terminationReason = "timeout";
         this.penaltyCount = {};
         this.lastProposalWasFinal = false;
@@ -291,15 +352,26 @@ export class EnvironmentManager extends EventEmitter {
                 throw err;
             }
 
-            // 10. Context Maintenance (Summarization)
-            // Enforced by docs/system_architecture.md §2 — Step 9 (Context Maintenance)
-            if (this.state.turn_number > 0 && this.state.turn_number % this.config.summarization_frequency === 0) {
-                // Prune old action logs (keep only the last 2N turns to prevent context window explosion)
-                const keepCount = this.config.summarization_frequency * 2;
-                if (this.actionLogs.length > keepCount) {
-                    const prunedCount = this.actionLogs.length - keepCount;
-                    this.actionLogs = this.actionLogs.slice(-keepCount);
-                    this.emit("context:summarized", { prunedCount });
+            // 10. Context Maintenance (Recursive Summarization)
+            // Enforced by docs/context_management_and_summarization.md §2 & §5
+            // Raw actionLogs are preserved intact for the Judge; actors see the pruned triage context.
+            if (
+                this.state.turn_number > 0 &&
+                this.state.turn_number % this.config.summarization_frequency === 0
+            ) {
+                const deepCutoff = this.actionLogs.length - 10;
+                if (deepCutoff > this.summarizedUpToIndex) {
+                    const newlyAgedLogs = this.actionLogs.slice(
+                        this.summarizedUpToIndex,
+                        deepCutoff,
+                    );
+                    this.compressedHistory = await summarizeDeepHistory(
+                        newlyAgedLogs,
+                        this.compressedHistory,
+                        this.summarizerClient,
+                    );
+                    this.summarizedUpToIndex = deepCutoff;
+                    this.emit("context:summarized", { prunedCount: newlyAgedLogs.length });
                 }
             }
         }
