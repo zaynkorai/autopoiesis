@@ -15,19 +15,19 @@ import { initCommand, runCommand, simulateCommand } from "./commands/index.js";
 const program = new Command();
 
 program
-    .name("sisc")
-    .description("The Self-Improving Framework - CLI")
+    .name("poiesis")
+    .description("Autopoiesis - CLI")
     .version("1.0.0");
 
 program
     .command("init")
-    .description("Initialize a new SISC project in the current directory")
+    .description("Initialize a new Autopoiesis project in the current directory")
     .option("-y, --yes", "Skip confirmation prompts")
     .action(initCommand);
 
 program
     .command("run")
-    .description("Run the SISC simulation using the local configuration")
+    .description("Run the Autopoiesis simulation using the local configuration")
     .action(runCommand);
 
 program

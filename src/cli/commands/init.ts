@@ -15,7 +15,7 @@ async function safeWrite(filePath: string, content: string) {
 }
 
 export async function initCommand(options?: { yes?: boolean }) {
-    p.intro(chalk.bgCyan.black(" SISC - Initialize Project "));
+    p.intro(chalk.bgCyan.black(" Autopoiesis - Initialize Project "));
 
     const s = p.spinner();
 
@@ -23,7 +23,7 @@ export async function initCommand(options?: { yes?: boolean }) {
     const isReady = options?.yes
         ? true
         : await p.confirm({
-            message: `Initialize a new SISC project in ${cwd}?`,
+            message: `Initialize a new Autopoiesis project in ${cwd}?`,
             initialValue: true,
         });
 
@@ -32,27 +32,27 @@ export async function initCommand(options?: { yes?: boolean }) {
         process.exit(0);
     }
 
-    s.start("Scaffolding SISC project...");
+    s.start("Scaffolding Autopoiesis project...");
 
     try {
         await fs.mkdir(path.join(cwd, "agents"), { recursive: true });
 
         // Write templates safely
-        const siscVersion = "1.0.0";
+        const frameworkVersion = "1.0.0";
 
         const dynamicPackageJson = `{
-  "name": "sisc-agent-project",
+  "name": "autopoiesis-agent-project",
   "version": "1.0.0",
   "type": "module",
   "dependencies": {
-    "sisc": "^${siscVersion}",
+    "autopoiesis": "^${frameworkVersion}",
     "@ai-sdk/openai": "^3.0.30",
     "zod": "^4.3.6"
   }
 }
 `;
         await safeWrite(path.join(cwd, "package.json"), dynamicPackageJson);
-        await safeWrite(path.join(cwd, "sisc.config.js"), templateConfig);
+        await safeWrite(path.join(cwd, "autopoiesis.config.js"), templateConfig);
         await safeWrite(path.join(cwd, "index.js"), templateIndex);
         await safeWrite(path.join(cwd, "state.json"), templateState);
         await safeWrite(path.join(cwd, "agents", "MyActor.js"), templateAgent);
@@ -60,9 +60,9 @@ export async function initCommand(options?: { yes?: boolean }) {
         s.stop("Project scaffolded successfully!");
 
         p.note(
-            `1. Review ${chalk.cyan("sisc.config.js")} and ${chalk.cyan("index.js")}\n` +
+            `1. Review ${chalk.cyan("autopoiesis.config.js")} and ${chalk.cyan("index.js")}\n` +
             `2. Provide your API key: ${chalk.green("export OPENAI_API_KEY='sk-...'")}\n` +
-            `3. Run the simulation: ${chalk.magenta("sisc run")}`,
+            `3. Run the simulation: ${chalk.magenta("poiesis run")}`,
             "Next Steps"
         );
 

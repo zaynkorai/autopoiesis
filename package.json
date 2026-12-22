@@ -1,7 +1,7 @@
 {
-  "name": "sisc",
+  "name": "autopoiesis",
   "version": "1.0.0",
-  "description": "The Self-Improving Framework — A framework for building self-improving and self-creating LLM agents.",
+  "description": "Autopoiesis — A framework for building self-improving and self-creating LLM agents.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,7 +10,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "sisc": "./dist/cli/index.js"
+    "poiesis": "./dist/cli/index.js"
   },
   "scripts": {
     "build": "tsc",

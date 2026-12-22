@@ -1,5 +1,5 @@
-export const templateConfig = `// sisc.config.js
-/** @type {import('sisc').FrameworkConfig} */
+export const templateConfig = `// autopoiesis.config.js
+/** @type {import('autopoiesis').FrameworkConfig} */
 export default {
     max_generations: 10,
     max_concurrency: 2,

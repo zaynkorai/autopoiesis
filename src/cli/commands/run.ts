@@ -46,7 +46,7 @@ async function runChildProcess(indexPath: string): Promise<number> {
 }
 
 export async function runCommand() {
-    p.intro(chalk.bgMagenta.black(" SISC - Run Simulation "));
+    p.intro(chalk.bgMagenta.black(" Autopoiesis - Run Simulation "));
 
     const cwd = process.cwd();
     const indexPath = path.join(cwd, "index.js");
@@ -55,7 +55,7 @@ export async function runCommand() {
         await fs.access(indexPath);
     } catch {
         p.log.error(chalk.red(`Could not find ${chalk.bold("index.js")} in ${cwd}.`));
-        p.log.error(`Please run ${chalk.cyan("sisc init")} first or ensure you are in the correct directory.`);
+        p.log.error(`Please run ${chalk.cyan("poiesis init")} first or ensure you are in the correct directory.`);
         process.exit(1);
     }
 

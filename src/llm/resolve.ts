@@ -5,15 +5,15 @@ import type { LanguageModel } from "ai";
 
 /**
  * Resolves a LanguageModel based on provider and model names.
- * Falls back to SISC_PROVIDER and SISC_MODEL environment variables.
+ * Falls back to AUTOPOIESIS_PROVIDER and AUTOPOIESIS_MODEL environment variables.
  * Defaults to OpenAI gpt-5-nano if nothing is specified.
  */
 export function resolveLanguageModel(
     providerName?: string,
     modelId?: string
 ): LanguageModel {
-    const provider = providerName || process.env.SISC_PROVIDER || "openai";
-    const model = modelId || process.env.SISC_MODEL;
+    const provider = providerName || process.env.AUTOPOIESIS_PROVIDER || "openai";
+    const model = modelId || process.env.AUTOPOIESIS_MODEL;
 
     switch (provider.toLowerCase()) {
         case "openai":

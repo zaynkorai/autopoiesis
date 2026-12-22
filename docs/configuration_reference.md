@@ -1,6 +1,6 @@
 # Configuration Reference
 
-This document is the single source of truth for runtime configuration in SISC.
+This document is the single source of truth for runtime configuration in Autopoiesis.
 
 ## 1. FrameworkConfig Fields
 
@@ -53,17 +53,17 @@ All fields below are part of `FrameworkConfig` and can be provided to `runFullSi
 
 ## 2. CLI Options
 
-## `sisc init`
+## `poiesis init`
 
 | Option        | Type | Description               |
 | ------------- | ---- | ------------------------- |
 | `-y, --yes` | flag | Skip confirmation prompt. |
 
-## `sisc run`
+## `poiesis run`
 
 No command-specific overrides. Uses local `index.js` and whatever config your script passes to `runFullSimulation`.
 
-## `sisc simulate`
+## `poiesis simulate`
 
 | Option                         | Type   | Description                                                    |
 | ------------------------------ | ------ | -------------------------------------------------------------- |
@@ -125,23 +125,23 @@ Notes:
 
 ## 4. Override Precedence
 
-## Provider / Model resolution (`sisc simulate`)
+## Provider / Model resolution (`poiesis simulate`)
 
 Provider precedence:
 
 1. CLI `--provider`
 2. `scenario.runtime.provider`
-3. env `SISC_PROVIDER`
+3. env `AUTOPOIESIS_PROVIDER`
 4. built-in default: `openai`
 
 Model precedence:
 
 1. CLI `--model`
 2. `scenario.runtime.model`
-3. env `SISC_MODEL`
+3. env `AUTOPOIESIS_MODEL`
 4. provider fallback defaults in resolver
 
-## Generation cap resolution (`sisc simulate`)
+## Generation cap resolution (`poiesis simulate`)
 
 1. CLI `--max-generations`
 2. `scenario.config.max_generations`
@@ -160,7 +160,7 @@ Any simulation requiring LLM calls needs at least one set:
 ## Library usage (`index.js`)
 
 ```js
-import { runFullSimulation, FrameworkConfig } from "sisc";
+import { runFullSimulation, FrameworkConfig } from "autopoiesis";
 
 const config = FrameworkConfig.parse({
   max_turns_per_episode: 12,
@@ -187,10 +187,10 @@ await runFullSimulation({
 
 ```bash
 # Run with scenario defaults
-sisc simulate --scenario scenarios/us-iran-tensions.json
+poiesis simulate --scenario scenarios/us-iran-tensions.json
 
 # Override provider/model/generation cap for one run
-sisc simulate --scenario scenarios/us-iran-tensions.json \
+poiesis simulate --scenario scenarios/us-iran-tensions.json \
   --provider openai \
   --model gpt-5-nano \
   --max-generations 5 \

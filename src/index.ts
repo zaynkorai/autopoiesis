@@ -1,5 +1,5 @@
 /**
- * Self-Improving Framework — Public API
+ * Autopoiesis — Public API
  *
  * A framework for building self-improving and self-creating LLM agents.
  *

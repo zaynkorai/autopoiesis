@@ -8,8 +8,8 @@ import {
     ActorAgent,
     resolveLanguageModel,
     FrameworkConfig,
-} from "sisc";
-import config from "./sisc.config.js";
+} from "autopoiesis";
+import config from "./autopoiesis.config.js";
 
 const llmClient = new LLMClient(resolveLanguageModel());
 const frameworkConfig = FrameworkConfig.parse(config);
@@ -59,7 +59,7 @@ const agents = {
 };
 
 async function main() {
-    console.log("Starting SISC simulation...");
+    console.log("Starting Autopoiesis simulation...");
 
     await runFullSimulation({
         config: frameworkConfig,

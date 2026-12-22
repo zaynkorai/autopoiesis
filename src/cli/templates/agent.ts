@@ -1,5 +1,5 @@
 export const templateAgent = `// agents/MyActor.js
-import { ActorAgent } from "sisc";
+import { ActorAgent } from "autopoiesis";
 
 /**
  * Example factory for creating a custom actor with your own immutable core and strategy.

@@ -1,6 +1,6 @@
 # Adaptation: Automated Code Review (ACR)
 
-This document outlines how the Self-Improving Framework is adapted for the Software Development Lifecycle, specifically for high-integrity automated code reviews.
+This document outlines how Autopoiesis is adapted for the Software Development Lifecycle, specifically for high-integrity automated code reviews.
 
 ## 1. Domain Mapping
 

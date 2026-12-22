@@ -218,7 +218,7 @@ async function resolveScenario(options: SimulateOptions, scenariosDir: string): 
 }
 
 export async function simulateCommand(options: SimulateOptions) {
-    p.intro(chalk.bgCyan.black(" SISC - No-Code Simulation "));
+    p.intro(chalk.bgCyan.black(" Autopoiesis - No-Code Simulation "));
 
     const scenariosDir = path.join(process.cwd(), "scenarios");
 

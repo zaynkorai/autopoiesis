@@ -1,4 +1,4 @@
-# The Self-Improving Framework
+# Autopoiesis
 
 A **Framework** for building **Self-Improving** and **Self-Creating** LLM agents.
 
@@ -9,7 +9,7 @@ This repository contains two core components:
 
 ## CLI Usage
 
-SISC includes a professional CLI to initialize projects and run simulations.
+Autopoiesis includes a professional CLI to initialize projects and run simulations.
 
 ```bash
 # Install dependencies
@@ -22,13 +22,13 @@ npm run build
 npm link
 
 # Initialize a new project
-sisc init
+poiesis init
 
 # Run a local simulation (requires index.js)
-sisc run
+poiesis run
 
 # Run a no-code simulation from a scenario file
-sisc simulate --scenario scenarios/us-iran-tensions.json
+poiesis simulate --scenario scenarios/us-iran-tensions.json
 ```
 
 ## Documentation Index

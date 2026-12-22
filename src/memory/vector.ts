@@ -25,7 +25,7 @@ export class VectorMemory {
     private collection: Collection | null = null;
     private collectionName: string;
 
-    constructor(collectionName: string = "sisc_semantic_memory", client?: ChromaClient) {
+    constructor(collectionName: string = "autopoiesis_semantic_memory", client?: ChromaClient) {
         this.client = client ?? new ChromaClient();
         this.collectionName = collectionName;
     }
