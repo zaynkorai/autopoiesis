@@ -18,6 +18,7 @@ import type { LLMClient } from "../llm/client.js";
 import type { ActorAgent } from "./actor.js";
 import type { GenericStateObject } from "../schemas/state.js";
 import type { FrameworkConfig } from "../schemas/config.js";
+import type { VectorMemory } from "../memory/vector.js";
 import { MutatorProposal } from "../schemas/meta.js";
 import { mean, lowerConfidenceBound, mannWhitneyUTest } from "../core/statistics.js";
 
@@ -27,6 +28,7 @@ export type EpochResult = [GenericStateObject, Record<string, number>, string?];
 export class Mutator {
     private llmClient: LLMClient;
     private systemPrompt: string;
+    private vectorMemory?: VectorMemory;
     /**
      * Tracks consecutive generations where no mutation beat the baseline.
      * Used by the Provisioner trigger formula.
@@ -34,9 +36,15 @@ export class Mutator {
      */
     public plateauCounter: number = 0;
 
-    constructor(systemPrompt: string, llmClient: LLMClient) {
+    constructor(systemPrompt: string, llmClient: LLMClient, vectorMemory?: VectorMemory) {
         this.systemPrompt = systemPrompt;
         this.llmClient = llmClient;
+        this.vectorMemory = vectorMemory;
+    }
+
+    /** Attach or replace the semantic vector memory store. */
+    setVectorMemory(vectorMemory: VectorMemory): void {
+        this.vectorMemory = vectorMemory;
     }
 
     /**
@@ -61,16 +69,39 @@ export class Mutator {
         const sorted = [...epochResults].sort((a, b) => (a[1][agent.id] ?? 0) - (b[1][agent.id] ?? 0));
         const failingSlice = sorted.slice(0, Math.ceil(sorted.length * 0.2));
 
-        const failureSummary = failingSlice.map(([state, scores]) => ({
+        const failureSummary = failingSlice.map(([state, scores, reason]) => ({
             final_state: state,
             agent_score: scores[agent.id] ?? 0,
+            termination_reason: reason ?? "unknown",
         }));
+
+        // Semantic Retrieval: query VectorMemory for recurring failure patterns
+        // Enforced by docs/data_and_memory_schemas.md §2 — The In-Memory Query Loop
+        let recurringFailures: string[] = [];
+        if (this.vectorMemory) {
+            try {
+                const queryText = `Agent ${agent.id} strategy "${agent.mutableStrategy}" failing episodes: ${JSON.stringify(failureSummary)}`;
+                const queryResult = await this.vectorMemory.query({
+                    queryText,
+                    nResults: 5,
+                    where: { judge_score: { $lt: 0 } },
+                });
+                recurringFailures = (queryResult.documents[0] ?? []).filter(
+                    (doc): doc is string => typeof doc === "string" && doc.length > 0,
+                );
+            } catch {
+                // Non-fatal: continue mutation if semantic memory is unavailable or empty
+            }
+        }
 
         // Generate mutation variants via the Mutator LLM
         const prompt = JSON.stringify({
             agent_id: agent.id,
             current_strategy: agent.mutableStrategy,
             failing_episodes: failureSummary,
+            ...(recurringFailures.length > 0
+                ? { recurring_failure_patterns_to_avoid: recurringFailures }
+                : {}),
             mutation_count: config.mutation_variants,
         });
 
@@ -104,9 +135,32 @@ export class Mutator {
         fastPruneResults.sort((a, b) => b.meanScore - a.meanScore);
 
         // Cull bottom 50%
+        const survivorCount = Math.ceil(fastPruneResults.length / 2);
         const survivors = fastPruneResults
-            .slice(0, Math.ceil(fastPruneResults.length / 2))
+            .slice(0, survivorCount)
             .map(r => r.variant);
+        const culled = fastPruneResults.slice(survivorCount);
+
+        // Archive culled variants into VectorMemory
+        // Enforced by docs/self_improvement_loop.md §3C — Failure Archival
+        if (this.vectorMemory) {
+            for (const entry of culled) {
+                try {
+                    await this.vectorMemory.add({
+                        id: `failed_culled_${agent.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                        document: `Culled mutation for ${agent.id}: ${entry.variant.mutableStrategy}`,
+                        metadata: {
+                            agent_archetype: agent.id,
+                            tactical_classification: "culled_mutation",
+                            judge_score: Math.round(entry.meanScore),
+                            termination_reason: "fast_prune_culled",
+                        },
+                    });
+                } catch {
+                    // Non-fatal archival error
+                }
+            }
+        }
 
         // Phase B.2: Full Trial Allocation
         let bestVariant: ActorAgent | null = null;
@@ -139,7 +193,25 @@ export class Mutator {
             return bestVariant;
         }
 
-        // Rejection: increment plateau counter
+        // Rejection: archive failed variants into Semantic Memory and increment plateau counter
+        // Enforced by docs/self_improvement_loop.md §3C — Failure Archival
+        if (this.vectorMemory && bestVariant) {
+            try {
+                await this.vectorMemory.add({
+                    id: `failed_mutation_${agent.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                    document: `Rejected mutation for ${agent.id} (LCB ${bestLCB.toFixed(2)} vs baseline ${baselineScore.toFixed(2)}): ${bestVariant.mutableStrategy}`,
+                    metadata: {
+                        agent_archetype: agent.id,
+                        tactical_classification: "rejected_mutation",
+                        judge_score: Math.round(mean(bestShadowScores)),
+                        termination_reason: "mutation_rejected",
+                    },
+                });
+            } catch {
+                // Non-fatal archival error
+            }
+        }
+
         this.plateauCounter++;
         return null;
     }

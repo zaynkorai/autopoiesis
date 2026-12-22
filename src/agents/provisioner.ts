@@ -92,12 +92,13 @@ export class Provisioner {
         epochResults: EpochResult[],
         semanticMemoryContext?: object[]
     ): Promise<string> {
-        const agentIds = Object.keys(epochResults[0][1]);
         const averages: Record<string, number> = {};
-
-        for (const id of agentIds) {
-            const sum = epochResults.reduce((s, r) => s + (r[1][id] ?? 0), 0);
-            averages[id] = sum / epochResults.length;
+        if (epochResults.length > 0) {
+            const agentIds = Object.keys(epochResults[0][1]);
+            for (const id of agentIds) {
+                const sum = epochResults.reduce((s, r) => s + (r[1][id] ?? 0), 0);
+                averages[id] = sum / epochResults.length;
+            }
         }
 
         const analysisPrompt = JSON.stringify({
